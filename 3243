@@ -1,0 +1,282 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { motion } from 'framer-motion';
+
+// Palette extracted from reference image (declared first so styles can use it safely)
+const palette = {
+  bg: '#3a3d3f',       // dark metal
+  bgLight: '#5a5e60',  // lighter metal
+  screen: '#c7f7c1',   // pale green LCD
+  text: '#a6c5a1',     // pale green text on keys
+  success: '#3ab54a',
+  error: '#d3463f',
+  warning: '#c3a24a'
+};
+
+// === METALLIC PANEL STYLES ===
+const panelStyle = {
+  background: 'linear-gradient(145deg, #4d4f50, #2e2f30)',
+  boxShadow:
+    'inset 4px 4px 8px rgba(0,0,0,0.6), inset -4px -4px 8px rgba(255,255,255,0.03), 4px 4px 10px rgba(0,0,0,0.6)',
+  border: '3px solid #1e1f20',
+  borderRadius: '12px'
+};
+
+const keyStyle = {
+  background: 'linear-gradient(145deg, #3b3d3f, #1f2021)',
+  boxShadow:
+    'inset 2px 2px 4px rgba(0,0,0,0.7), inset -2px -2px 4px rgba(255,255,255,0.03), 2px 2px 6px rgba(0,0,0,0.5)',
+  border: '1px solid #0f1011',
+  borderRadius: '6px',
+  color: palette.text
+};
+
+const screenStyle = {
+  background: palette.screen,
+  color: '#0c2b12',
+  border: '2px solid rgba(0,0,0,0.6)',
+  boxShadow: 'inset 2px 2px 6px rgba(0,0,0,0.4), inset -2px -2px 6px rgba(255,255,255,0.12)',
+  borderRadius: '6px'
+};
+
+/**
+ * PainelDigitosReact
+ * ------------------
+ * Componente React para painel numérico estiloso (0-9) com:
+ *  - animações via framer-motion
+ *  - sons (click / sucesso / erro) gerados com WebAudio
+ *  - visual metálico com relevo
+ */
+export default function PainelDigitosReact({ defaultLength = 4, defaultSecret = '1234' }) {
+  // --- estado ---
+  const [length, setLength] = useState(() => Math.max(1, Math.min(10, Number(defaultLength) || 4)));
+  const [secret, setSecret] = useState(() => String(defaultSecret));
+  const [value, setValue] = useState('');
+  const [attempts, setAttempts] = useState(0);
+  const [log, setLog] = useState([]);
+  const [showSecret, setShowSecret] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const containerRef = useRef(null);
+
+  // Audio context ref
+  const audioRef = useRef(null);
+
+  useEffect(() => {
+    audioRef.current = null;
+    return () => {};
+  }, []);
+
+  // --- UTIL: sintetizadores de som via WebAudio ---
+  function playTone({ frequency = 440, type = 'sine', duration = 0.08, volume = 0.06, decay = 0.02 }) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Ctx();
+      const gain = ctx.createGain();
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(frequency, ctx.currentTime);
+      gain.gain.setValueAtTime(volume, ctx.currentTime);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration + decay);
+      setTimeout(() => {
+        try { osc.stop(); ctx.close(); } catch (e) {}
+      }, (duration + decay) * 1000 + 50);
+    } catch (e) {
+      // ignore if not supported
+    }
+  }
+
+  function playClick() {
+    playTone({ frequency: 1200, type: 'square', duration: 0.03, volume: 0.03, decay: 0.01 });
+  }
+
+  function playSuccess() {
+    playTone({ frequency: 880, type: 'sine', duration: 0.12, volume: 0.07, decay: 0.04 });
+    setTimeout(() => playTone({ frequency: 1100, type: 'sine', duration: 0.12, volume: 0.06, decay: 0.04 }), 120);
+    setTimeout(() => playTone({ frequency: 1320, type: 'sine', duration: 0.18, volume: 0.05, decay: 0.05 }), 260);
+  }
+
+  function playError() {
+    playTone({ frequency: 180, type: 'sawtooth', duration: 0.18, volume: 0.08, decay: 0.04 });
+  }
+
+  // --- funções de interação ---
+  function addLog(text, kind = 'info') {
+    const time = new Date().toLocaleTimeString();
+    setLog(prev => [{ time, text, kind }, ...prev].slice(0, 80));
+  }
+
+  function pressDigit(d) {
+    if (locked) return;
+    if (value.length >= length) return;
+    playClick();
+    setValue(v => v + d);
+  }
+
+  function backspace() {
+    if (locked) return;
+    playClick();
+    setValue(v => v.slice(0, -1));
+  }
+
+  function clearAll() {
+    if (locked) return;
+    playClick();
+    setValue('');
+  }
+
+  function submit() {
+    if (locked) return;
+    if (value.length !== length) {
+      addLog(`Tentativa inválida (esperado ${length} dígitos): "${value}"`, 'warn');
+      playError();
+      return;
+    }
+    setAttempts(a => a + 1);
+    if (value === secret) {
+      addLog(`✅ Sucesso! código correto: "${value}" (tentativa ${attempts + 1})`, 'success');
+      playSuccess();
+      setLocked(true);
+      setTimeout(() => setLocked(false), 900);
+    } else {
+      addLog(`❌ Falhou: "${value}" (tentativa ${attempts + 1})`, 'error');
+      playError();
+      setLocked(true);
+      setTimeout(() => setLocked(false), 420);
+    }
+    setValue('');
+  }
+
+  // teclado físico
+  useEffect(() => {
+    function onKey(e) {
+      if (/^[0-9]$/.test(e.key)) {
+        pressDigit(e.key);
+      } else if (e.key === 'Backspace') {
+        backspace();
+      } else if (e.key === 'Enter') {
+        submit();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [value, length, secret, locked]);
+
+  // visual helpers
+  const displaySlots = Array.from({ length }, (_, i) => value[i] ?? '—');
+  const digits = ['1','2','3','4','5','6','7','8','9','0'];
+
+  return (
+    <div ref={containerRef} style={{ ...panelStyle, padding: 18, maxWidth: 720, margin: '0 auto' }}>
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.36 }}
+        style={{ background: `linear-gradient(180deg, rgba(0,0,0,0.12), rgba(255,255,255,0.02))`, borderRadius: 12, padding: 18 }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 20, color: '#eef2f4' }}>Painel Digital — Enigma</h2>
+            <p style={{ margin: '6px 0 0', color: '#b6b9bb', fontSize: 13 }}>Digite o código com os dígitos. Sons e animações inclusos.</p>
+          </div>
+
+          <div style={{ textAlign: 'right', fontSize: 12, color: '#b6b9bb' }}>
+            <div>Tentativas: <span style={{ fontWeight: 600, color: '#fff' }}>{attempts}</span></div>
+            <div style={{ marginTop: 8 }}>
+              <label style={{ marginRight: 8, color: '#b6b9bb' }}>Admin</label>
+              <button onClick={() => setShowSecret(s => !s)} style={{ padding: '6px 8px', borderRadius: 6, background: 'rgba(255,255,255,0.06)', color: '#fff', border: 'none' }}>{showSecret ? 'Ocultar' : 'Mostrar'}</button>
+            </div>
+          </div>
+        </div>
+
+        {/* display */}
+        <motion.div
+          animate={{ scale: locked ? 0.99 : 1 }}
+          transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+          style={{ marginTop: 12, borderRadius: 12, padding: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', ...screenStyle }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{ color: '#b6b9bb', fontSize: 13 }}>Código</div>
+            <div style={{ fontFamily: 'monospace', fontSize: 26, letterSpacing: 6, color: '#05220f' }}>
+              {displaySlots.map((c, i) => (
+                <span key={i} style={{ display: 'inline-block', marginRight: 10, padding: '6px 10px', borderRadius: 6, background: c !== '—' ? 'rgba(0,0,0,0.12)' : 'transparent' }}>{c}</span>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ textAlign: 'right' }}>
+            <div style={{ color: '#b6b9bb', fontSize: 12 }}>Senha atual</div>
+            <div style={{ marginTop: 6, fontFamily: 'monospace', fontSize: 14, color: '#0f2220' }}>
+              {showSecret ? secret : Array.from({ length }).map(() => '•').join('')}
+            </div>
+          </div>
+        </motion.div>
+
+        {/* teclado */}
+        <div style={{ marginTop: 14, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+          {digits.map(d => (
+            <motion.button
+              key={d}
+              whileTap={{ scale: 0.96 }}
+              onClick={() => pressDigit(d)}
+              style={{ padding: 14, fontWeight: 700, fontSize: 18, ...keyStyle }}
+            >
+              {d}
+            </motion.button>
+          ))}
+
+          <motion.button whileTap={{ scale: 0.96 }} onClick={backspace} style={{ padding: 14, fontWeight: 700, fontSize: 18, ...keyStyle }}>⌫</motion.button>
+          <motion.button whileTap={{ scale: 0.96 }} onClick={clearAll} style={{ padding: 14, fontWeight: 700, fontSize: 18, ...keyStyle }}>Limpar</motion.button>
+          <motion.button whileTap={{ scale: 0.98 }} onClick={submit} style={{ padding: 14, fontWeight: 700, fontSize: 18, background: `linear-gradient(90deg, ${palette.success}, ${palette.bgLight})`, color: '#071014', borderRadius: 6, border: 'none' }}>Entrar</motion.button>
+        </div>
+
+        {/* controles */}
+        <div style={{ marginTop: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <label style={{ color: '#b6b9bb', fontSize: 12 }}>Tamanho</label>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={length}
+              onChange={e => { const v = Math.max(1, Math.min(10, Number(e.target.value) || 1)); setLength(v); setValue(''); }}
+              style={{ width: 60, background: 'rgba(255,255,255,0.04)', padding: '6px 8px', borderRadius: 6, color: '#fff', border: '1px solid rgba(255,255,255,0.04)' }}
+            />
+
+            <label style={{ color: '#b6b9bb', fontSize: 12 }}>Senha (admin)</label>
+            <input
+              type="text"
+              value={secret}
+              onChange={e => setSecret(e.target.value)}
+              style={{ width: 140, background: 'rgba(255,255,255,0.04)', padding: '6px 8px', borderRadius: 6, color: '#fff', border: '1px solid rgba(255,255,255,0.04)' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button onClick={() => { setShowSecret(s=>!s); }} style={{ padding: '6px 8px', borderRadius: 6, background: 'rgba(255,255,255,0.06)', color: '#fff' }}>{showSecret ? 'Ocultar senha' : 'Mostrar senha'}</button>
+            <button onClick={() => { setLog([]); addLog('Log limpo', 'info'); }} style={{ padding: '6px 8px', borderRadius: 6, background: 'rgba(255,255,255,0.06)', color: '#fff' }}>Limpar log</button>
+          </div>
+        </div>
+
+        {/* log */}
+        <div style={{ marginTop: 14, background: 'rgba(255,255,255,0.02)', borderRadius: 8, padding: 12, maxHeight: 180, overflow: 'auto' }}>
+          {log.length === 0 ? (
+            <div style={{ color: '#9aa0a2', fontSize: 13 }}>Sem tentativas ainda.</div>
+          ) : (
+            <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+              {log.map((entry, idx) => (
+                <li key={idx} style={{ marginBottom: 8, fontSize: 13 }}>
+                  <span style={{ color: '#9aa0a2', marginRight: 8 }}>{entry.time}</span>
+                  <span style={{ color: entry.kind === 'success' ? palette.success : entry.kind === 'error' ? palette.error : '#e6eef6' }}>{entry.text}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div style={{ marginTop: 10, fontSize: 12, color: '#9aa0a2' }}>Dica: para não expor a senha, valide no servidor — posso gerar o back-end se desejar.</div>
+      </motion.div>
+    </div>
+  );
+}
